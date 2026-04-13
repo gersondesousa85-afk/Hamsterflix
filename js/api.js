@@ -1,98 +1,182 @@
 import { CONFIG, fetchWithTimeout, safeText } from './utils.js';
 import { storage } from './storage.js';
 
-const demoData = {
-  servers: [
-    { id: 's1', name: 'Servidor 1', base: 'demo-1' },
-    { id: 's2', name: 'Servidor 2', base: 'demo-2' },
-  ],
-  catalog: {
-    highlights: [
-      { id: 'm1', type: 'movie', title: 'Nebula 9', category: 'Sci-Fi', poster: 'https://picsum.photos/300/450?1', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' },
-      { id: 's1e', type: 'series', title: 'Violet Files', category: 'Mistério', poster: 'https://picsum.photos/300/450?2', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' },
-    ],
-    movies: [
-      { id: 'm2', type: 'movie', title: 'Shimmer World', category: 'Aventura', poster: 'https://picsum.photos/300/450?3', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8', downloadUrl: 'https://example.com/file.mp4' },
-      { id: 'm3', type: 'movie', title: 'Glass City', category: 'Ação', poster: 'https://picsum.photos/300/450?4', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' },
-    ],
-    series: [
-      { id: 's2', type: 'series', title: 'Night Synapse', category: 'Drama', poster: 'https://picsum.photos/300/450?5', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' },
-    ],
-    tv: [
-      { id: 't1', type: 'tv', title: 'Aurora News', category: 'Jornalismo', poster: 'https://picsum.photos/300/450?6', streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8' },
-    ],
-  },
-};
+const M3U_HINT = /#EXTM3U|#EXTINF/i;
+const MOVIE_HINT = /(filme|movie|cinema|vod)/i;
+const SERIES_HINT = /(serie|série|series|episod|novela)/i;
 
-const toFriendlyServers = (raw) => {
-  const source = Array.isArray(raw) ? raw : raw?.servers || raw?.listas || raw?.data || [];
-  return source.map((item, i) => ({
-    id: `server-${i + 1}`,
-    name: `Servidor ${i + 1}`,
-    endpoint: typeof item === 'string' ? item : item.url || item.endpoint || item.base || '',
-    raw: item,
-  })).filter((s) => s.endpoint);
-};
+function buildXtreamM3U(raw) {
+  const host = raw.server || raw.host || raw.base || '';
+  const username = raw.username || raw.user || raw.login;
+  const password = raw.password || raw.pass;
+  if (!host || !username || !password) return '';
+  const base = host.startsWith('http') ? host : `http://${host}`;
+  return `${base.replace(/\/$/, '')}/get.php?username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}&type=m3u_plus&output=ts`;
+}
 
-const toInternalCatalog = (raw) => {
-  const list = Array.isArray(raw) ? raw : raw?.items || raw?.catalog || [];
-  const mapped = list.map((it, i) => ({
-    id: safeText(it.id || `${Date.now()}-${i}`),
-    type: (it.type || it.kind || 'movie').toLowerCase(),
-    title: safeText(it.title || it.name || `Item ${i + 1}`),
-    category: safeText(it.category || it.genre || 'Geral'),
-    poster: it.poster || it.cover || `https://picsum.photos/300/450?${i + 12}`,
-    streamUrl: it.streamUrl || it.url || it.play || '',
-    downloadUrl: it.downloadUrl || it.file || '',
-    description: safeText(it.description || ''),
-  }));
+function normalizeServerEntry(entry, index) {
+  if (typeof entry === 'string') {
+    return { id: `server-${index + 1}`, name: `Servidor ${index + 1}`, endpoint: entry.trim(), raw: entry };
+  }
+
+  const endpoint =
+    entry.playlist ||
+    entry.m3u ||
+    entry.url ||
+    entry.endpoint ||
+    entry.lista ||
+    entry.list ||
+    buildXtreamM3U(entry);
+
   return {
-    highlights: mapped.slice(0, 10),
-    movies: mapped.filter((x) => x.type.includes('movie') || x.type.includes('filme')),
-    series: mapped.filter((x) => x.type.includes('series') || x.type.includes('série')),
-    tv: mapped.filter((x) => x.type.includes('tv') || x.type.includes('channel') || x.type.includes('canal')),
+    id: `server-${index + 1}`,
+    name: `Servidor ${index + 1}`,
+    endpoint: (endpoint || '').trim(),
+    raw: entry,
   };
-};
+}
+
+function extractServerSource(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.servers)) return raw.servers;
+  if (Array.isArray(raw?.listas)) return raw.listas;
+  if (Array.isArray(raw?.data)) return raw.data;
+  if (Array.isArray(raw?.sources)) return raw.sources;
+  return [];
+}
+
+function parseAttr(line, attr) {
+  const match = line.match(new RegExp(`${attr}="([^"]*)"`, 'i'));
+  return match ? match[1] : '';
+}
+
+function parseM3U(text) {
+  const lines = text.split(/\r?\n/);
+  const items = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]?.trim();
+    if (!line || !line.startsWith('#EXTINF')) continue;
+
+    const streamUrl = (lines[i + 1] || '').trim();
+    if (!streamUrl || streamUrl.startsWith('#')) continue;
+
+    const title = safeText(line.split(',').slice(1).join(',') || `Canal ${items.length + 1}`);
+    const category = safeText(parseAttr(line, 'group-title') || 'TV ao vivo');
+    const poster = parseAttr(line, 'tvg-logo') || 'https://picsum.photos/300/450?iptv';
+    const tvgId = parseAttr(line, 'tvg-id');
+    const type = SERIES_HINT.test(category) ? 'series' : MOVIE_HINT.test(category) ? 'movie' : 'tv';
+
+    items.push({
+      id: safeText(tvgId || `${type}-${items.length + 1}`),
+      type,
+      title,
+      category,
+      poster,
+      streamUrl,
+      description: `Canal/Linha IPTV da categoria ${category}.`,
+      downloadUrl: '',
+    });
+  }
+
+  return items;
+}
+
+function normalizeCatalogFromItems(items) {
+  const movies = items.filter((x) => x.type === 'movie');
+  const series = items.filter((x) => x.type === 'series');
+  const tv = items.filter((x) => x.type === 'tv');
+  const highlights = [...tv.slice(0, 12), ...movies.slice(0, 6), ...series.slice(0, 6)].slice(0, 20);
+  return { highlights, movies, series, tv };
+}
+
+async function fetchRemoteServers() {
+  const res = await fetchWithTimeout(CONFIG.REMOTE_SOURCE_URL);
+  if (!res.ok) throw new Error(`Erro ao buscar source remoto: ${res.status}`);
+  const asText = await res.text();
+  const parsed = (() => {
+    try {
+      return JSON.parse(asText);
+    } catch {
+      return asText;
+    }
+  })();
+
+  // Caso raro: o endpoint retorna um M3U direto, tratamos como Servidor 1.
+  if (typeof parsed === 'string' && M3U_HINT.test(parsed)) {
+    return [{ id: 'server-1', name: 'Servidor 1', endpoint: CONFIG.REMOTE_SOURCE_URL, raw: { type: 'direct-m3u' } }];
+  }
+
+  const source = extractServerSource(parsed);
+  return source.map(normalizeServerEntry).filter((s) => s.endpoint);
+}
 
 export async function getServers() {
   try {
-    const res = await fetchWithTimeout(CONFIG.REMOTE_SOURCE_URL);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const raw = await res.json().catch(() => res.text());
-    const servers = toFriendlyServers(raw);
-    return servers.length ? servers : demoData.servers;
+    const servers = await fetchRemoteServers();
+    if (!servers.length) throw new Error('Sem listas válidas na API remota.');
+    return servers;
   } catch {
-    return demoData.servers;
+    const cached = Object.keys(storage.getCatalogCache() || {});
+    return cached.length ? cached.map((id, i) => ({ id, name: `Servidor ${i + 1}`, endpoint: '' })) : [];
   }
 }
 
 export async function evaluateServer(server) {
   const start = performance.now();
   try {
-    const ok = server.endpoint?.startsWith('http')
-      ? (await fetchWithTimeout(server.endpoint, {}, 3500)).ok
-      : true;
+    const response = await fetchWithTimeout(server.endpoint, {}, 3500);
     const responseTime = Math.round(performance.now() - start);
-    const score = (ok ? 100 : 0) - responseTime;
-    return { id: server.id, available: ok, latency: responseTime, responseTime, catalogSuccess: ok, score };
+    const available = response.ok;
+    const contentType = response.headers.get('content-type') || '';
+    const catalogSuccess = available && (contentType.includes('mpegurl') || contentType.includes('text') || contentType.includes('json'));
+    const score = (available ? 140 : 0) + (catalogSuccess ? 60 : 0) - responseTime;
+
+    return { id: server.id, available, latency: responseTime, responseTime, catalogSuccess, score };
   } catch {
     return { id: server.id, available: false, latency: 9999, responseTime: 9999, catalogSuccess: false, score: -9999 };
   }
 }
 
 export async function getCatalog(server) {
-  const cache = storage.getCatalogCache()[server.id];
-  if (cache && Date.now() - cache.ts < 1000 * 60 * 5) return cache.data;
+  const cacheByServer = storage.getCatalogCache()[server.id];
+  if (cacheByServer && Date.now() - cacheByServer.ts < 1000 * 60 * 10) return cacheByServer.data;
+
+  if (!server.endpoint) {
+    return cacheByServer?.data || { highlights: [], movies: [], series: [], tv: [] };
+  }
+
   try {
-    if (!server.endpoint || !server.endpoint.startsWith('http')) throw new Error('Fallback');
-    const res = await fetchWithTimeout(server.endpoint, {}, 5000);
-    if (!res.ok) throw new Error('Bad source');
-    const raw = await res.json().catch(() => []);
-    const data = toInternalCatalog(raw);
-    storage.setCatalogCache(server.id, data);
-    return data;
+    const response = await fetchWithTimeout(server.endpoint, {}, 7000);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const contentType = response.headers.get('content-type') || '';
+    let items = [];
+
+    if (contentType.includes('application/json')) {
+      const data = await response.json();
+      const rows = Array.isArray(data) ? data : data?.items || data?.channels || data?.data || [];
+      items = rows
+        .map((it, idx) => ({
+          id: safeText(it.id || `channel-${idx + 1}`),
+          type: safeText((it.type || 'tv').toLowerCase()),
+          title: safeText(it.title || it.name || `Canal ${idx + 1}`),
+          category: safeText(it.category || it.group || 'TV ao vivo'),
+          poster: it.poster || it.logo || 'https://picsum.photos/300/450?iptv-json',
+          streamUrl: it.streamUrl || it.url || it.play || '',
+          description: safeText(it.description || ''),
+          downloadUrl: it.downloadUrl || '',
+        }))
+        .filter((x) => x.streamUrl);
+    } else {
+      const text = await response.text();
+      items = parseM3U(text);
+    }
+
+    const catalog = normalizeCatalogFromItems(items);
+    storage.setCatalogCache(server.id, catalog);
+    return catalog;
   } catch {
-    storage.setCatalogCache(server.id, demoData.catalog);
-    return demoData.catalog;
+    return cacheByServer?.data || { highlights: [], movies: [], series: [], tv: [] };
   }
 }
