@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hamsterflix</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="splash" class="splash" aria-live="polite">
+      <div class="splash__logo">Hamster<span>flix</span></div>
+      <div class="loader"></div>
+      <p>Otimizando melhor servidor...</p>
+    </div>
+
+    <div id="app" class="app hidden">
+      <header class="topbar glass">
+        <div class="brand">Hamster<span>flix</span></div>
+        <div class="topbar__actions">
+          <button id="btnSearch" class="icon-btn" aria-label="Abrir busca">⌕</button>
+          <button id="btnServer" class="icon-btn" aria-label="Trocar servidor">🛰</button>
+          <button id="btnSettings" class="icon-btn" aria-label="Abrir configurações">⚙</button>
+        </div>
+      </header>
+
+      <main id="view" class="view" tabindex="-1"></main>
+
+      <nav class="bottom-nav glass" aria-label="Navegação principal">
+        <button data-route="home" class="nav-item active">Home</button>
+        <button data-route="movies" class="nav-item">Filmes</button>
+        <button data-route="series" class="nav-item">Séries</button>
+        <button data-route="tv" class="nav-item">TV</button>
+        <button data-route="history" class="nav-item">Histórico</button>
+      </nav>
+    </div>
+
+    <div id="modalRoot"></div>
+    <div id="toastRoot" class="toast-root" aria-live="assertive"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
